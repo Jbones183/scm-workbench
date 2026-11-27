@@ -131,7 +131,7 @@ def _load_manifest(path: Path) -> dict:
     return value
 
 
-def _fixed_upscaler_source(manifest: dict, *, names=("simple_upscaler.py", "advanced_upscaler.py")) -> bool:
+def _fixed_upscaler_source(manifest: dict, *, names=("simple_upscaler.py", "advanced_upscaler.py", "vulkan_upscaler.py")) -> bool:
     source = Path(manifest["source_path"])
     if not source.is_absolute() or source != Path(manifest["run_root"]) / "processor.py":
         return False
@@ -340,7 +340,7 @@ def _collect_skip(reasons: list, reason: str) -> None:
 
 def run(manifest_path: str | Path) -> int:
     manifest = _load_manifest(Path(manifest_path))
-    fixed_simple = _fixed_upscaler_source(manifest, names=("simple_upscaler.py",))
+    fixed_simple = _fixed_upscaler_source(manifest, names=("simple_upscaler.py", "vulkan_upscaler.py"))
     _set_limits(manifest)
     _configure_environment(manifest)
     callback, source_identity = _load_processor(manifest)

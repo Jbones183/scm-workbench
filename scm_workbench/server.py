@@ -722,6 +722,143 @@ def import_decklist(source_path: str) -> dict:
                 pass
 
 
+def import_decklist_bytes(raw_name: str, payload: bytes) -> dict:
+    """Save an uploaded browser decklist file (e.g. MPCFill .xml) into game/decklist/."""
+    name = _decklist_name(raw_name)
+    if not payload:
+        raise DecklistImportError("uploaded decklist is empty")
+    if len(payload) > DECKLIST_SOURCE_MAX_BYTES:
+        raise DecklistImportError("uploaded decklist exceeds 8 MiB")
+    directory_fd = None
+    temp_name = None
+    temp_path = None
+    try:
+        scm, _ = effective_dirs(load_settings())
+        if not scm:
+            raise DecklistImportError("no copy of silhouette-card-maker is connected yet")
+        with _decklist_lock():
+            if os.name == "nt":
+                directory = _decklist_components(Path(scm) / "game" / "decklist", create=True)
+            else:
+                directory, directory_fd = _open_posix_decklist_directory(Path(scm))
+
+            def destination_exists(candidate_name: str) -> bool:
+                try:
+                    if directory_fd is None:
+                        os.lstat(directory / candidate_name)
+                    else:
+                        os.stat(candidate_name, dir_fd=directory_fd, follow_symlinks=False)
+                    return True
+                except FileNotFoundError:
+                    return False
+
+            target_name = name
+            stem, extension = os.path.splitext(name)
+            for suffix in range(1000):
+                candidate_name = target_name if suffix == 0 else f"{stem} ({suffix + 1}){extension}"
+                _utf8_size(candidate_name, "decklist name", DECKLIST_NAME_MAX_BYTES)
+                if not destination_exists(candidate_name):
+                    target_name = candidate_name
+                    break
+            else:
+                raise DecklistImportError("too many decklist name collisions")
+
+            for _ in range(16):
+                candidate_name = f"{DECKLIST_TEMP_PREFIX}{uuid.uuid4().hex}.tmp"
+                candidate_path = directory / candidate_name
+                try:
+                    if directory_fd is None:
+                        temp_fd = os.open(
+                            candidate_path,
+                            os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                            getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0),
+                            0o600,
+                        )
+                        temp_path = candidate_path
+                    else:
+                        temp_fd = os.open(
+                            candidate_name,
+                            os.O_WRONLY | os.O_CREAT | os.O_EXCL |
+                            getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0),
+                            0o600,
+                            dir_fd=directory_fd,
+                        )
+                    temp_name = candidate_name
+                    break
+                except FileExistsError:
+                    continue
+            else:
+                raise DecklistImportError("could not create temporary decklist")
+
+            try:
+                view = memoryview(payload)
+                while view:
+                    written = os.write(temp_fd, view[:DECKLIST_IO_CHUNK])
+                    if written <= 0:
+                        raise DecklistImportError("could not write temporary decklist")
+                    view = view[written:]
+                os.fsync(temp_fd)
+            finally:
+                os.close(temp_fd)
+
+            def publish(candidate_name: str) -> None:
+                if directory_fd is None:
+                    os.link(temp_path, directory / candidate_name)
+                else:
+                    os.link(
+                        temp_name,
+                        candidate_name,
+                        src_dir_fd=directory_fd,
+                        dst_dir_fd=directory_fd,
+                        follow_symlinks=False,
+                    )
+
+            try:
+                publish(target_name)
+            except FileExistsError:
+                for suffix in range(1, 1000):
+                    candidate_name = f"{stem} ({suffix + 1}){extension}"
+                    _utf8_size(candidate_name, "decklist name", DECKLIST_NAME_MAX_BYTES)
+                    try:
+                        publish(candidate_name)
+                        target_name = candidate_name
+                        break
+                    except FileExistsError:
+                        continue
+                else:
+                    raise DecklistImportError("too many decklist name collisions")
+
+            if directory_fd is None:
+                os.unlink(temp_path)
+            else:
+                os.unlink(temp_name, dir_fd=directory_fd)
+            temp_name = temp_path = None
+            listing = _decklist_scan(directory)
+
+        result = {"ok": True, "name": target_name, "decklists": listing["items"],
+                  "truncated": listing["truncated"]}
+        invalidate_manifest_cache()
+        return result
+    except DecklistImportError:
+        raise
+    except (OSError, ValueError) as exc:
+        raise DecklistImportError("decklist upload failed") from exc
+    finally:
+        if temp_name is not None:
+            try:
+                if directory_fd is not None:
+                    os.unlink(temp_name, dir_fd=directory_fd)
+                elif temp_path is not None:
+                    os.unlink(temp_path)
+            except OSError:
+                pass
+        if directory_fd is not None:
+            try:
+                os.close(directory_fd)
+            except OSError:
+                pass
+
+
 def read_scm_info(scm: Optional[Path], extras: Optional[Path]) -> dict:
     """Display info for the SCM repo, read from plain JSON files only."""
     info = {
@@ -1129,7 +1266,7 @@ def build_manifest(info: dict) -> dict:
         # everyday toggles under the same kind of subtitles used by the full
         # form. The row/section plan remains manifest-owned rather than being
         # hard-coded in the renderer.
-        "simple_rows": [["card_size", "paper_size"]],
+        "simple_rows": [["card_size", "paper_size", "registration"]],
         "simple_sections": [
             {
                 "title": "Print setup",
@@ -1170,17 +1307,17 @@ def build_manifest(info: dict) -> dict:
             {
                 "title": "Card, paper & registration",
                 "options": [
-                    _opt("card_size", "Card size", "select", choices=card_choices, default="standard", width="third", simple=True,
+                    _opt("card_size", "Card size", "select", choices=card_choices,
+                         default="standard_mtg" if any(c[0] == "standard_mtg" for c in card_choices) else "standard",
+                         width="third", simple=True,
                          requires_flags=["--card_size"]),
                     _opt("paper_size", "Paper size", "select", choices=paper_choices, default="letter", width="third", simple=True,
                          requires_flags=["--paper_size"]),
                     _opt("registration", "Registration marks", "segment",
-                         choices=([["3", "3 marks"], ["4", "4 marks"], ["siser", "Siser"]]
-                                  if scm.get("siser_supported") else [["3", "3 marks"], ["4", "4 marks"]]),
-                         default="3", width="third",
+                         choices=[["siser", "Siser Romeo"], ["3", "3 marks"], ["4", "4 marks"]],
+                         default="siser", width="third", simple=True,
                          requires_flags=["--registration"],
-                         help=("3/4 marks are for Silhouette cutters; Siser outputs Leonardo Design Studio 4-corner Page Marks for Siser Romeo & Juliet."
-                               if scm.get("siser_supported") else ""),
+                         help="Siser Romeo outputs Leonardo-compatible 4-corner L-marks (or calibrated Leonardo marks); 3/4 marks are for Silhouette cutters.",
                          confirm_choices={"4": {
                              "title": "Enable 4 registration marks?",
                              "text": "Are you sure? Only enable this option if you know what you're doing.",
@@ -8276,9 +8413,9 @@ def _postprocess_address_space(processor_id: str, *, platform: str | None = None
     if platform == "win32" and processor_id in {BUILTIN_SIMPLE_UPSCALER_ID, BUILTIN_ADVANCED_UPSCALER_ID}:
         info = memory_info if memory_info is not None else postprocess_memory.read_windows_memory()
         return postprocess_memory.upscaler_budget(info)
-    # CUDA needs a larger *virtual* allowance. Other/custom processors retain
+    # CUDA/Vulkan need a larger *virtual* allowance. Other/custom processors retain
     # 4 GiB; Windows uses a bounded adaptive committed-memory budget above.
-    gib = (16 if processor_id == BUILTIN_ADVANCED_UPSCALER_ID and platform.startswith("linux") else 4)
+    gib = (16 if processor_id in {BUILTIN_ADVANCED_UPSCALER_ID, BUILTIN_VULKAN_UPSCALER_ID} and platform.startswith("linux") else 4)
     return gib * 1024 ** 3
 
 
@@ -8317,7 +8454,7 @@ def _prepare_image_postprocess_job(job: dict, args: dict) -> Tuple[List[str], Pa
         raise postprocessing.ValidationError("not enough free space to stage the image batch safely")
     entries = postprocessing.stage_images(records, run_dir, cancelled=cancelled)
     fixed_upscaler = bool(item["bundled"] and item["id"] == args["processor_id"] and
-                          item["id"] in {BUILTIN_SIMPLE_UPSCALER_ID, BUILTIN_ADVANCED_UPSCALER_ID})
+                          item["id"] in {BUILTIN_SIMPLE_UPSCALER_ID, BUILTIN_ADVANCED_UPSCALER_ID, BUILTIN_VULKAN_UPSCALER_ID})
     memory_info = (postprocess_memory.read_windows_memory()
                    if sys.platform == "win32" and fixed_upscaler else None)
     memory_budget = _postprocess_address_space(args["processor_id"] if fixed_upscaler else "",
@@ -8362,7 +8499,7 @@ def _prepare_image_postprocess_job(job: dict, args: dict) -> Tuple[List[str], Pa
         manifest_stream.write(payload)
         manifest_stream.flush(); os.fsync(manifest_stream.fileno())
     job["postprocess_builtin_activity"] = fixed_advanced
-    job["postprocess_builtin_skips"] = fixed_upscaler and args["processor_id"] == BUILTIN_SIMPLE_UPSCALER_ID
+    job["postprocess_builtin_skips"] = fixed_upscaler and args["processor_id"] in {BUILTIN_SIMPLE_UPSCALER_ID, BUILTIN_VULKAN_UPSCALER_ID}
     if fixed_advanced and sys.platform.startswith("linux"):
         job["postprocess_cuda_profile"] = advanced_model.profile_for_requirements(tuple(item["requirements"]), sys.platform) or "cuda12"
     job["postprocess_entries"] = list(entries)
@@ -11613,6 +11750,8 @@ BUILTIN_SIMPLE_UPSCALER_ID = "9fa8584bb746386bd270990b51784977"
 BUILTIN_SIMPLE_UPSCALER_FILE = _HERE / "builtin_processors" / "simple_upscaler.py"
 BUILTIN_ADVANCED_UPSCALER_ID = "629deb7c0e4b48968845537a28354d85"
 BUILTIN_ADVANCED_UPSCALER_FILE = _HERE / "builtin_processors" / "advanced_upscaler.py"
+BUILTIN_VULKAN_UPSCALER_ID = "4a7c2e91f0b84d3ea615c829d3f40b12"
+BUILTIN_VULKAN_UPSCALER_FILE = _HERE / "builtin_processors" / "vulkan_upscaler.py"
 _POSTPROCESS_REGISTRY_LOCK = threading.RLock()
 
 
@@ -11678,6 +11817,15 @@ def _postprocessor_store(*, scm_root: Optional[Path] = None,
         interpreter=python, requirements=_existing_advanced_requirements(store, advanced_source), optional_model=True,
         environment_verifier=_verify_advanced_environment_for_reuse,
     )
+    if BUILTIN_VULKAN_UPSCALER_FILE.is_file():
+        vulkan_raw = postprocessing._read_regular_bytes(
+            BUILTIN_VULKAN_UPSCALER_FILE, "bundled Vulkan Upscaler", POSTPROCESS_SOURCE_MAX_BYTES,
+        )
+        vulkan_source = vulkan_raw.decode("utf-8")
+        store.provision_bundled(
+            BUILTIN_VULKAN_UPSCALER_ID, "Vulkan GPU Upscaler (Smart AI → 1200 DPI, Radeon 8060S)", vulkan_source,
+            interpreter=python,
+        )
     store.cleanup()
     return store
 
@@ -12394,8 +12542,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/decklists/import":
                 # A packaged worker must only accept the path delivered over
                 # the native command. Standalone browser mode keeps this
-                # compatibility route for callers which already have a path;
-                # the UI never exposes a browser picker.
+                # compatibility route for callers which already have a path.
                 if _IPC_MODE:
                     return self._json({"ok": False, "errors": [
                         "native picker required for packaged decklist import"]}, 400)
@@ -12405,6 +12552,30 @@ class Handler(BaseHTTPRequestHandler):
                     result = import_decklist(src)
                 except DecklistImportError as exc:
                     return self._json({"ok": False, "errors": [exc.message]}, 400)
+                return self._json(result)
+            if path == "/api/decklists/upload":
+                if _IPC_MODE:
+                    return self._json({"ok": False, "errors": [
+                        "native picker required for packaged decklist import"]}, 403)
+                from urllib.parse import parse_qsl
+                try:
+                    pairs = parse_qsl(url.query, keep_blank_values=True, strict_parsing=True, errors="strict")
+                    query = dict(pairs)
+                    raw_name = query.get("name", "")
+                    lengths = self.headers.get_all("Content-Length") or []
+                    if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal():
+                        raise DecklistImportError("bounded Content-Length is required")
+                    length = int(lengths[0])
+                    if not 0 < length <= DECKLIST_SOURCE_MAX_BYTES:
+                        raise DecklistImportError("uploaded decklist must be between 1 byte and 8 MiB")
+                    payload = self.rfile.read(length)
+                    if len(payload) != length:
+                        raise DecklistImportError("incomplete decklist upload")
+                    result = import_decklist_bytes(raw_name, payload)
+                except (DecklistImportError, UnicodeError, ValueError) as exc:
+                    self.close_connection = True
+                    msg = exc.message if isinstance(exc, DecklistImportError) else "invalid decklist upload"
+                    return self._json({"ok": False, "errors": [msg]}, 400)
                 return self._json(result)
             if path == "/api/offset":
                 body = self._body()

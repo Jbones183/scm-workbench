@@ -45,11 +45,11 @@ export function templatesGallery(which) {
   const base = info.path ? info.path + "/cutting_templates" : null;
   const card = el("div", { class: "card" });
   const sections = [
+    ["Siser Romeo / Leonardo (.svg)", info.templates.siser, "svg", "/siser/"],
     ["Default DXF", info.templates.dxf, "dxf", "/dxf/"],
     ["Borderless DXF", info.templates.borderless_dxf, "dxf", "/borderless/dxf/"],
     ["Default .studio3", info.templates.studio3, "studio3", "/"],
     ["Borderless .studio3", info.templates.borderless_studio3, "studio3", "/borderless/"],
-    ["Siser / Leonardo (.svg)", info.templates.siser, "svg", "/siser/"],
   ];
   card.append(el("div", { class: "card-head" },
     el("div", { class: "card-ico" }, ico("folder")),
