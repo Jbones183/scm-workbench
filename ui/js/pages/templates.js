@@ -49,6 +49,7 @@ export function templatesGallery(which) {
     ["Borderless DXF", info.templates.borderless_dxf, "dxf", "/borderless/dxf/"],
     ["Default .studio3", info.templates.studio3, "studio3", "/"],
     ["Borderless .studio3", info.templates.borderless_studio3, "studio3", "/borderless/"],
+    ["Siser / Leonardo (.svg)", info.templates.siser, "svg", "/siser/"],
   ];
   card.append(el("div", { class: "card-head" },
     el("div", { class: "card-ico" }, ico("folder")),

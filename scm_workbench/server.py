@@ -734,7 +734,8 @@ def read_scm_info(scm: Optional[Path], extras: Optional[Path]) -> dict:
         "paper_sizes": [],
         "layouts": {},
         "specialty": [],
-        "templates": {"dxf": [], "borderless_dxf": [], "studio3": [], "borderless_studio3": []},
+        "siser_supported": False,
+        "templates": {"dxf": [], "borderless_dxf": [], "studio3": [], "borderless_studio3": [], "siser": []},
         "calibration": [],
         "saved_offset": None,
         "decklists": [],
@@ -817,11 +818,13 @@ def read_scm_info(scm: Optional[Path], extras: Optional[Path]) -> dict:
         })
 
     ct = scm / "cutting_templates"
+    info["siser_supported"] = (scm / "siser_marks.py").is_file()
     info["templates"] = {
         "dxf": _sorted_dir(ct / "dxf"),
         "borderless_dxf": _sorted_dir(ct / "borderless" / "dxf"),
         "studio3": _glob_dir(ct, "*.studio3"),
         "borderless_studio3": _glob_dir(ct / "borderless", "*.studio3"),
+        "siser": _glob_dir(ct / "siser", "*.svg"),
     }
 
     cal = scm / "calibration"
@@ -906,7 +909,7 @@ def read_extras_info(extras: Optional[Path]) -> dict:
         "path": str(extras) if extras else None,
         "card_sizes": [],
         "layouts": {},
-        "templates": {"dxf": [], "borderless_dxf": [], "studio3": [], "borderless_studio3": []},
+        "templates": {"dxf": [], "borderless_dxf": [], "studio3": [], "borderless_studio3": [], "siser": []},
     }
     if not info["found"]:
         return info
@@ -923,6 +926,7 @@ def read_extras_info(extras: Optional[Path]) -> dict:
         "borderless_dxf": _sorted_dir(ct / "borderless" / "dxf"),
         "studio3": _glob_dir(ct, "*.studio3"),
         "borderless_studio3": _glob_dir(ct / "borderless", "*.studio3"),
+        "siser": _glob_dir(ct / "siser", "*.svg"),
     }
     return info
 
@@ -1171,8 +1175,12 @@ def build_manifest(info: dict) -> dict:
                     _opt("paper_size", "Paper size", "select", choices=paper_choices, default="letter", width="third", simple=True,
                          requires_flags=["--paper_size"]),
                     _opt("registration", "Registration marks", "segment",
-                         choices=[["3", "3 marks"], ["4", "4 marks"]], default="3", width="third",
+                         choices=([["3", "3 marks"], ["4", "4 marks"], ["siser", "Siser"]]
+                                  if scm.get("siser_supported") else [["3", "3 marks"], ["4", "4 marks"]]),
+                         default="3", width="third",
                          requires_flags=["--registration"],
+                         help=("3/4 marks are for Silhouette cutters; Siser outputs Leonardo Design Studio 4-corner Page Marks for Siser Romeo & Juliet."
+                               if scm.get("siser_supported") else ""),
                          confirm_choices={"4": {
                              "title": "Enable 4 registration marks?",
                              "text": "Are you sure? Only enable this option if you know what you're doing.",
