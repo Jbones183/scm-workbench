@@ -163,9 +163,9 @@ class RepoSyncLockingTests(unittest.TestCase):
                           return_value={"sha": "b" * 40, "ref": "main", "date": None}) as resolve:
             result = repo_sync.check_repo("scm")
         self.assertFalse(result["cached"])
-        resolve.assert_called_once_with("scm", "latest-release")
+        resolve.assert_called_once_with("scm", "feat/siser-support")
         self.assertEqual(repo_sync.load_state()["scm"]["last_check"]["checked"]["source"],
-                         "latest-release")
+                         "feat/siser-support")
 
     def test_windows_lock_retries_only_contention(self):
         class FakeMsvcrt:

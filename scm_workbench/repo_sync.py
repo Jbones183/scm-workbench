@@ -88,13 +88,11 @@ _GH_CODELOAD_HOST = "codeload.github.com"
 
 REPOS = {
     "scm": {
-        "owner": "Alan-Cha", "repo": "silhouette-card-maker",
+        "owner": "Jbones183", "repo": "silhouette-card-maker",
         "name": "silhouette-card-maker", "rel": "repos/silhouette-card-maker",
         "requirements": "requirements.txt",
-        # default to the latest *release* — unreleased main can carry breaking
-        # changes between releases (scm-extras publishes no releases, so it
-        # defaults to its main branch)
-        "default_source": "latest-release",
+        # Point Windows Siser build at the Siser Romeo/Juliet PR branch until merged upstream.
+        "default_source": "feat/siser-support",
     },
     "extras": {
         "owner": "Alan-Cha", "repo": "scm-extras",

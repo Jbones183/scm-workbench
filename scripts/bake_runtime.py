@@ -108,7 +108,8 @@ def bake_deps(py: Path, bundle: Path) -> None:
         if not req_name:
             print(f"bake_runtime: {meta['name']} ships no requirements file — nothing to bake")
             continue
-        ref = latest_release_ref(meta["owner"], meta["repo"])
+        default_src = meta.get("default_source", "latest-release")
+        ref = latest_release_ref(meta["owner"], meta["repo"]) if default_src == "latest-release" else default_src
         clone = work / meta["name"]
         print(f"bake_runtime: cloning {meta['owner']}/{meta['repo']} @ {ref} (for its {req_name})")
         r = subprocess.run(
