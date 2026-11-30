@@ -22,17 +22,23 @@ function isImageName(name) {
   return dot >= 0 && IMAGE_EXTS.has(name.slice(dot).toLowerCase());
 }
 
-function downloadUrl(relPath) {
-  return `/api/file?path=${encodeURIComponent(relPath)}&download=1`;
+function scmPath(rel) {
+  const base = S.info?.scm?.path;
+  if (!base) return rel;
+  return `${base.replace(/[\\/]+$/, "")}/${rel.replace(/^\/+/, "")}`;
 }
 
-function previewUrl(relPath) {
-  return `/api/file?path=${encodeURIComponent(relPath)}`;
+function downloadUrl(fullOrRelPath) {
+  return `/api/file?path=${encodeURIComponent(fullOrRelPath)}&download=1`;
 }
 
-function triggerDownload(relPath, name) {
+function previewUrl(fullOrRelPath) {
+  return `/api/file?path=${encodeURIComponent(fullOrRelPath)}`;
+}
+
+function triggerDownload(fullOrRelPath, name) {
   const a = document.createElement("a");
-  a.href = downloadUrl(relPath);
+  a.href = downloadUrl(fullOrRelPath);
   a.download = name || "";
   a.hidden = true;
   document.body.append(a);
@@ -41,18 +47,20 @@ function triggerDownload(relPath, name) {
 }
 
 async function listFolder(rel) {
-  const resp = await fetch(`/api/file?path=${encodeURIComponent(rel)}`);
+  const target = scmPath(rel);
+  const resp = await fetch(`/api/file?path=${encodeURIComponent(target)}`);
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) return { files: [], total: 0, error: data.error || "Could not read folder" };
-  const files = (data.files || []).filter(f => f.name.toLowerCase() !== "readme.md");
+  const raw = Array.isArray(data.items) ? data.items : (Array.isArray(data.files) ? data.files : []);
+  const files = raw.filter(f => f && !f.dir && String(f.name || "").toLowerCase() !== "readme.md");
   return { files, total: files.length, error: null };
 }
 
-async function deleteSingleFile(relPath) {
+async function deleteSingleFile(fullOrRelPath) {
   const resp = await fetch("/api/fs", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ op: "delete_file", path: relPath }),
+    body: JSON.stringify({ op: "delete_file", path: fullOrRelPath }),
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok || !data.ok) {
@@ -104,6 +112,7 @@ PAGES.files = () => {
   let searchQuery = "";
   let busy = false;
   let folderItems = [];
+  const selected = new Set();
   const counts = {};
 
   const card = el("section", { class: "card" });
@@ -118,9 +127,10 @@ PAGES.files = () => {
     oninput: () => { searchQuery = searchInput.value.trim().toLowerCase(); renderList(); },
   });
   const countMeta = el("span", { class: "small faint fm-count" }, "");
+  const deleteSelBtn = el("button", { type: "button", class: "btn danger btn-sm", hidden: true, onclick: () => handleDeleteSelected() }, ico("trash"), "Delete selected");
   const refreshBtn = el("button", { type: "button", class: "btn btn-ghost btn-sm", onclick: () => loadAll() }, ico("refresh"), "Refresh");
   const clearBtn = el("button", { type: "button", class: "btn danger btn-sm", hidden: true, onclick: () => handleClearFolder() }, ico("trash"), "Clear all images");
-  toolbar.append(searchInput, countMeta, refreshBtn, clearBtn);
+  toolbar.append(searchInput, countMeta, deleteSelBtn, refreshBtn, clearBtn);
 
   const listHost = el("div", { class: "fm-list-host" });
   const footer = el("div", { class: "runbar" },
@@ -148,6 +158,7 @@ PAGES.files = () => {
           if (activeKey === f.key) return;
           activeKey = f.key;
           S.filesFolder = activeKey;
+          selected.clear();
           searchQuery = "";
           searchInput.value = "";
           renderTabs();
@@ -243,10 +254,18 @@ PAGES.files = () => {
     }
   }
 
+  function syncSelectionUi() {
+    const n = selected.size;
+    deleteSelBtn.hidden = n === 0;
+    if (n > 0) {
+      deleteSelBtn.replaceChildren(ico("trash"), `Delete selected (${n})`);
+    }
+  }
+
   function renderUploadZone() {
     uploadHost.replaceChildren();
     const f = currentFolder();
-    clearBtn.hidden = !(f.kind === "images" && (f.key === "front" || f.key === "double_sided"));
+    clearBtn.hidden = f.kind !== "images";
     if (!f.uploadHint) return;
     const zone = el("div", { class: "fm-dropzone" },
       el("button", {
@@ -292,13 +311,50 @@ PAGES.files = () => {
     });
     if (!ok) return;
     try {
-      await deleteImages(f.rel);
-      toast("ok", `Cleared ${f.rel}/.`);
+      const res = await deleteImages(f.rel);
+      if (!res || res.ok === false) {
+        throw new Error((res?.errors && res.errors[0]) || `Could not clear ${f.rel}/.`);
+      }
+      selected.clear();
+      toast("ok", `Deleted ${res.deleted ?? folderItems.length} image${(res.deleted ?? folderItems.length) === 1 ? "" : "s"} from ${f.rel}/.`);
       await refreshInfo({ keepForms: true }).catch(() => {});
       await loadAll();
     } catch (err) {
       toast("err", err.message || `Could not clear ${f.rel}/.`);
     }
+  }
+
+  async function handleDeleteSelected() {
+    const f = currentFolder();
+    const names = Array.from(selected);
+    if (!names.length) return;
+    const ok = await confirmModal({
+      title: `Delete ${names.length} selected file${names.length === 1 ? "" : "s"}?`,
+      text: `Permanently remove ${names.length} file${names.length === 1 ? "" : "s"} from ${f.rel}/.`,
+      okLabel: `Delete ${names.length}`,
+      danger: true,
+      icon: "trash",
+      iconCls: "warn",
+    });
+    if (!ok) return;
+    let deleted = 0;
+    const failed = [];
+    for (const name of names) {
+      try {
+        await deleteSingleFile(`${f.rel}/${name}`);
+        deleted += 1;
+        selected.delete(name);
+      } catch (err) {
+        failed.push(`${name}: ${err.message || "failed"}`);
+      }
+    }
+    if (deleted) {
+      toast(failed.length ? "warn" : "ok", `Deleted ${deleted} file${deleted === 1 ? "" : "s"}${failed.length ? ` (${failed.length} failed)` : ""}.`);
+    } else if (failed.length) {
+      toast("err", failed[0]);
+    }
+    await refreshInfo({ keepForms: true }).catch(() => {});
+    await loadAll();
   }
 
   async function handleDeleteOne(file) {
@@ -315,6 +371,7 @@ PAGES.files = () => {
     if (!ok) return;
     try {
       await deleteSingleFile(relPath);
+      selected.delete(file.name);
       toast("ok", `Deleted ${file.name}`);
       await refreshInfo({ keepForms: true }).catch(() => {});
       await loadAll();
@@ -325,6 +382,7 @@ PAGES.files = () => {
 
   function renderList() {
     listHost.replaceChildren();
+    syncSelectionUi();
     const f = currentFolder();
     const filtered = searchQuery
       ? folderItems.filter(item => item.name.toLowerCase().includes(searchQuery))
@@ -344,23 +402,39 @@ PAGES.files = () => {
     if (f.kind === "images") {
       const grid = el("div", { class: "fm-grid" });
       for (const file of filtered) {
-        const relPath = `${f.rel}/${file.name}`;
+        const filePath = file.path || scmPath(`${f.rel}/${file.name}`);
+        const isSel = selected.has(file.name);
+        const cb = el("input", {
+          type: "checkbox",
+          class: "fm-check",
+          checked: isSel,
+          "aria-label": `Select ${file.name}`,
+          onchange: () => {
+            if (cb.checked) selected.add(file.name);
+            else selected.delete(file.name);
+            tile.classList.toggle("selected", cb.checked);
+            syncSelectionUi();
+          },
+        });
         const thumb = isImageName(file.name)
           ? el("img", {
             class: "fm-thumb",
-            src: previewUrl(relPath),
+            src: previewUrl(filePath),
             alt: file.name,
             loading: "lazy",
           })
           : el("div", { class: "fm-thumb fm-thumb-ph" }, ico("card"));
-        const tile = el("div", { class: "fm-card" },
-          el("a", {
-            class: "fm-thumb-wrap",
-            href: previewUrl(relPath),
-            target: "_blank",
-            rel: "noopener",
-            title: `Open ${file.name} full size`,
-          }, thumb),
+        const tile = el("div", { class: `fm-card ${isSel ? "selected" : ""}` },
+          el("div", { class: "fm-thumb-shell" },
+            el("label", { class: "fm-check-wrap", title: "Select for batch delete" }, cb),
+            el("a", {
+              class: "fm-thumb-wrap",
+              href: previewUrl(filePath),
+              target: "_blank",
+              rel: "noopener",
+              title: `Open ${file.name} full size`,
+            }, thumb),
+          ),
           el("div", { class: "fm-meta" },
             el("div", { class: "fm-name", title: file.name }, file.name),
             el("div", { class: "small faint" }, fmtBytes(file.size || 0)),
@@ -370,14 +444,14 @@ PAGES.files = () => {
               type: "button",
               class: "btn btn-ghost btn-sm",
               title: `Download ${file.name}`,
-              onclick: () => triggerDownload(relPath, file.name),
+              onclick: () => triggerDownload(filePath, file.name),
             }, ico("download")),
             el("button", {
               type: "button",
               class: "btn btn-ghost btn-sm fm-del",
               title: `Delete ${file.name}`,
               onclick: () => handleDeleteOne(file),
-            }, ico("trash")),
+            }, ico("trash"), "Delete"),
           ),
         );
         grid.append(tile);
@@ -388,7 +462,7 @@ PAGES.files = () => {
 
     const table = el("div", { class: "fm-rows" });
     for (const file of filtered) {
-      const relPath = `${f.rel}/${file.name}`;
+      const filePath = file.path || scmPath(`${f.rel}/${file.name}`);
       table.append(el("div", { class: "fm-row" },
         el("span", { class: "fm-row-ico" }, ico(f.key === "output" ? "pdf" : "file")),
         el("div", { class: "fm-row-main" },
@@ -398,14 +472,14 @@ PAGES.files = () => {
         el("button", {
           type: "button",
           class: "btn primary btn-sm",
-          onclick: () => triggerDownload(relPath, file.name),
+          onclick: () => triggerDownload(filePath, file.name),
         }, ico("download"), "Download"),
         el("button", {
           type: "button",
           class: "btn btn-ghost btn-sm fm-del",
           title: `Delete ${file.name}`,
           onclick: () => handleDeleteOne(file),
-        }, ico("trash")),
+        }, ico("trash"), "Delete"),
       ));
     }
     listHost.append(table);
