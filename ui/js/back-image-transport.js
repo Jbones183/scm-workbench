@@ -5,22 +5,29 @@
  * native bridge is authoritative and never retries through HTTP.
  */
 import { getTauriInvoke } from "./transport.js";
+import { chooseCustomArt } from "./custom-art-transport.js";
 
 export function canImportBackImage(scope = typeof window === "undefined" ? null : window) {
-  return !!getTauriInvoke(scope);
+  return true;
 }
 
-export function importBackImage(path = null) {
+export async function importBackImage(path = null) {
   const invoke = getTauriInvoke();
   if (invoke) return invoke("wb_back_image_import", {});
-  if (!path) return Promise.reject(new Error("native picker required"));
-  return fetch("/api/back-images/import", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path }),
-  }).then(async response => {
+  if (path) {
+    const response = await fetch("/api/back-images/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error((result.errors || [result.error || "Import failed"])[0]);
     return result;
-  });
+  }
+  const imported = await chooseCustomArt("back");
+  if (!imported) return null;
+  if (!imported.imported) {
+    throw new Error(imported.failed?.[0]?.error || "Card back upload failed.");
+  }
+  return { ok: true, name: imported.names?.[0] || "" };
 }

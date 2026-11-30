@@ -11613,7 +11613,7 @@ MIME = {
 }
 
 
-def _content_disposition(filename: str) -> str:
+def _content_disposition(filename: str, *, attachment: bool = False) -> str:
     """Return a header-safe legacy name plus the original RFC 5987 name."""
     # The quoted fallback is deliberately ASCII-only and excludes the header
     # delimiters most likely to be interpreted by old clients.  The extended
@@ -11625,7 +11625,8 @@ def _content_disposition(filename: str) -> str:
         for char in filename
     ) or "download"
     encoded = quote(filename, safe="!#$&+-.^_`|~", encoding="utf-8", errors="replace")
-    return f'inline; filename="{fallback}"; filename*=UTF-8\'\'{encoded}'
+    kind = "attachment" if attachment else "inline"
+    return f'{kind}; filename="{fallback}"; filename*=UTF-8\'\'{encoded}'
 
 
 def resolve_template(paper: str, card: str, borderless: bool,
@@ -12072,10 +12073,18 @@ def _http_host_parts(value: str) -> Optional[Tuple[str, int]]:
     return hostname.lower(), port or 80
 
 
+_ALLOW_LAN = os.environ.get("SCM_WORKBENCH_ALLOW_LAN", "").strip().lower() in ("1", "true", "yes")
+
+
+def _allowed_extra_hosts() -> frozenset:
+    raw = os.environ.get("SCM_WORKBENCH_ALLOWED_HOSTS", "")
+    return frozenset(h.strip().lower() for h in raw.split(",") if h.strip())
+
+
 def _trusted_host_name(hostname: str) -> bool:
-    """Only loopback by name, or an IP literal, can address the server."""
+    """Allow loopback, IP literals, and explicitly configured proxy hostnames."""
     import ipaddress
-    if hostname == "localhost":
+    if hostname == "localhost" or hostname in _allowed_extra_hosts():
         return True
     try:
         ipaddress.ip_address(hostname)
@@ -12087,12 +12096,18 @@ def _trusted_host_name(hostname: str) -> bool:
 def _same_http_origin(value: str, host: Tuple[str, int]) -> bool:
     try:
         parsed = urlsplit(value.strip())
+        scheme = parsed.scheme.lower()
         hostname = (parsed.hostname or "").lower()
-        port = parsed.port or 80
+        default_port = 443 if scheme == "https" else 80
+        port = parsed.port or default_port
     except ValueError:
         return False
-    return (parsed.scheme.lower() == "http" and parsed.username is None and
-            parsed.password is None and (hostname, port) == host)
+    if scheme not in ("http", "https") or parsed.username is not None or parsed.password is not None:
+        return False
+    if (hostname, port) == host:
+        return True
+    # Allow HTTPS reverse-proxy origin matching Host header without explicit :443
+    return scheme == "https" and parsed.port is None and hostname == host[0] and host[1] in (80, 443)
 
 
 def http_request_rejection(method: str, path: str, headers) -> Optional[str]:
@@ -12151,7 +12166,7 @@ def http_client_allowed(address: str, extra: frozenset = frozenset()) -> bool:
         return False
     if getattr(ip, "ipv4_mapped", None) is not None:
         ip = ip.ipv4_mapped
-    return ip.is_loopback or str(ip) in extra
+    return ip.is_loopback or (_ALLOW_LAN and ip.is_private) or str(ip) in extra
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -12677,15 +12692,50 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": False, "errors": [
                         "native image deletion is required in packaged mode"]}, 403)
                 body = self._body()
-                if not isinstance(body, dict) or body.get("op") != "delete_images":
-                    return self._json({"ok": False, "errors": [
-                        f"unknown op \u201c{body.get('op') if isinstance(body, dict) else None}\u201d"]}, 400)
-                raw = body.get("path")
-                try:
-                    result = _delete_images_impl(raw, load_settings())
-                except ImageDeleteError as error:
-                    return self._json(error.body(), error.status)
-                return self._json(result)
+                op = body.get("op") if isinstance(body, dict) else None
+                if op == "delete_images":
+                    raw = body.get("path")
+                    try:
+                        result = _delete_images_impl(raw, load_settings())
+                    except ImageDeleteError as error:
+                        return self._json(error.body(), error.status)
+                    return self._json(result)
+                if op == "delete_file":
+                    raw = body.get("path")
+                    if not isinstance(raw, str) or not raw.strip():
+                        return self._json({"ok": False, "errors": ["missing file path"]}, 400)
+                    settings = load_settings()
+                    scm, _ = effective_dirs(settings)
+                    if not scm:
+                        return self._json({"ok": False, "errors": ["SCM repo is not connected"]}, 400)
+                    allowed_dirs = [
+                        (scm / "game" / sub).resolve()
+                        for sub in ("front", "double_sided", "back", "decklist", "output")
+                    ]
+                    candidate = Path(raw)
+                    if not candidate.is_absolute():
+                        candidate = scm / raw
+                    if candidate.name.lower() == "readme.md":
+                        return self._json({"ok": False, "errors": ["cannot delete README.md"]}, 403)
+                    try:
+                        if candidate.is_symlink():
+                            return self._json({"ok": False, "errors": ["cannot delete symbolic links"]}, 403)
+                        resolved = candidate.resolve(strict=True)
+                    except FileNotFoundError:
+                        return self._json({"ok": False, "errors": ["file not found"]}, 404)
+                    except OSError as exc:
+                        return self._json({"ok": False, "errors": [str(exc)]}, 400)
+                    if resolved.name.lower() == "readme.md":
+                        return self._json({"ok": False, "errors": ["cannot delete README.md"]}, 403)
+                    if not resolved.is_file() or not any(resolved.parent == d for d in allowed_dirs):
+                        return self._json({"ok": False, "errors": ["file is outside managed game folders"]}, 403)
+                    try:
+                        resolved.unlink()
+                    except OSError as exc:
+                        return self._json({"ok": False, "errors": [f"could not delete file: {exc}"]}, 500)
+                    invalidate_manifest_cache()
+                    return self._json({"ok": True, "deleted": resolved.name})
+                return self._json({"ok": False, "errors": [f"unknown op \u201c{op}\u201d"]}, 400)
             return self._json({"error": f"no such route: {path}"}, 404)
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -12778,9 +12828,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(listing)
         if not p.is_file():
             return self._json({"error": "not found"}, 404)
+        download = (q.get("download") or ["0"])[0] == "1"
         data = p.read_bytes()
         self._send(200, data, MIME.get(p.suffix.lower(), "application/octet-stream"),
-                   [("Content-Disposition", _content_disposition(p.name))])
+                   [("Content-Disposition", _content_disposition(p.name, attachment=download))])
 
     def _template(self, q):
         """Resolve a cutting template using the shared HTTP/native helper."""
@@ -12991,18 +13042,20 @@ def start_http(host: str, port: int) -> ThreadingHTTPServer:
 
 
 def main():
-    global _IPC_MODE, _IPC_PROCESS_GROUP_READY
+    global _IPC_MODE, _IPC_PROCESS_GROUP_READY, _ALLOW_LAN
     ap = argparse.ArgumentParser(description="SCM Workbench — local UI for silhouette-card-maker + scm-extras")
     ap.add_argument("--port", type=int, default=None)
     ap.add_argument("--host", default=None,
-                    help="Address to bind (default: 127.0.0.1; on WSL all interfaces of the VM, "
-                         "so the Windows host can also reach the server). Connections are "
-                         "accepted only from loopback and, on WSL, the Windows host.")
+                    help="Address to bind (default: 127.0.0.1; on WSL or with --lan, 0.0.0.0).")
+    ap.add_argument("--lan", action="store_true",
+                    help="Allow private-network (RFC1918 LAN) clients and bind 0.0.0.0 by default.")
     ap.add_argument("--no-browser", action="store_true", help="Do not open a browser window")
     ap.add_argument("--ipc", action="store_true",
                     help="Run the native newline-delimited JSON child protocol without HTTP")
     args = ap.parse_args()
     _IPC_MODE = bool(args.ipc)
+    if args.lan:
+        _ALLOW_LAN = True
 
     # Make the banner (and any traceback) robust on *any* stream: a freshly
     # spawned Windows child defaults its stdio to the machine's ANSI codepage
@@ -13039,12 +13092,7 @@ def main():
 
     host = args.host
     if host is None:
-        # WSL2 NAT networking: bind all interfaces of the VM. The WSL
-        # virtual network is only reachable from the Windows host, so this
-        # is still "local only" — and now both 127.0.0.1 (from inside WSL)
-        # and the VM's own address (from a Windows browser) work. Every other
-        # platform keeps the loopback-only default.
-        host = "0.0.0.0" if _in_wsl() else "127.0.0.1"
+        host = "0.0.0.0" if (_ALLOW_LAN or _in_wsl()) else "127.0.0.1"
 
     def _start_background_tasks() -> None:
         # These tasks are independent of transport.  In IPC mode they remain

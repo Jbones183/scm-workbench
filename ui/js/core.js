@@ -75,6 +75,7 @@ export const P = {
   eye: '<path d="M2.8 12S6.2 5.7 12 5.7 21.2 12 21.2 12 17.8 18.3 12 18.3 2.8 12 2.8 12z"/><circle cx="12" cy="12" r="3"/>',
   stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2.5"/>',
   arrow: '<path d="M4 12h16M14 6l6 6-6 6"/>',
+  upload: '<path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 18v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1"/>',
 };
 
 

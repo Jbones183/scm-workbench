@@ -46,8 +46,13 @@ async function http(path, options, timeoutMs = 60000) {
 export async function openCustomArtFolder(destination) {
   destinationValue(destination);
   const invoke = getTauriInvoke();
-  return checked(invoke ? await invoke("wb_rpc", { method: "custom_art.open_folder", params: { destination } }) :
-    await http("/api/custom-art/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ destination }) }));
+  if (invoke) {
+    return checked(await invoke("wb_rpc", { method: "custom_art.open_folder", params: { destination } }));
+  }
+  // In browser/remote mode, open the built-in Card Files manager to this folder
+  const { go } = await import("./nav.js");
+  go("files", { folder: destination });
+  return { ok: true };
 }
 
 export async function importCustomArtDrop(destination, token) {

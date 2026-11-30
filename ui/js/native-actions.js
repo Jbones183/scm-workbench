@@ -26,25 +26,43 @@ function nativeOrBrowser(method, params, browserPath, options) {
 }
 
 
-/** Open a local file with the operating system's default application. */
-export function openFile(path) {
-  return nativeOrBrowser(
-    "file.open",
-    { path },
-    `/api/file?path=${encodeURIComponent(path)}&open=1`,
-    BROWSER_ACTION,
-  );
+function gameFolderFromPath(path) {
+  if (typeof path !== "string") return null;
+  const norm = path.replace(/\\/g, "/").replace(/\/+$/, "");
+  const m = norm.match(/(?:^|\/)game\/(front|double_sided|back|decklist|output)(?:\/.*)?$/);
+  return m ? m[1] : null;
+}
+
+/** Open a file: native OS open in Tauri, direct browser download in web/hosted mode. */
+export async function openFile(path) {
+  const invoke = getTauriInvoke();
+  if (invoke) return invoke("wb_rpc", { method: "file.open", params: { path } });
+  const a = document.createElement("a");
+  a.href = `/api/file?path=${encodeURIComponent(path)}&download=1`;
+  a.download = String(path).split(/[\\/]/).pop() || "";
+  a.hidden = true;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  return { ok: true };
 }
 
 
-/** Reveal a local path in the operating system's file manager. */
-export function revealPath(path) {
-  return nativeOrBrowser(
-    "file.reveal",
-    { path },
-    "/api/reveal",
-    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }) },
-  );
+/** Reveal a path: native OS file manager in Tauri, built-in Card Files page in web/hosted mode. */
+export async function revealPath(path) {
+  const invoke = getTauriInvoke();
+  if (invoke) return invoke("wb_rpc", { method: "file.reveal", params: { path } });
+  const folder = gameFolderFromPath(path);
+  if (folder) {
+    const { go } = await import("./nav.js");
+    go("files", { folder });
+    return { ok: true };
+  }
+  return browserJson("/api/reveal", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path }),
+  });
 }
 
 

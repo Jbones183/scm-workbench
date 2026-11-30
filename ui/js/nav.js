@@ -6,7 +6,7 @@ export function setNav(page) {
   if (page !== S.page) $(".page-help-dialog")?.close();
   $$("#nav .nav-item").forEach(a => a.classList.toggle("active", a.dataset.page === page));
   $("#topbar-title").textContent = {
-    preparing: "Getting ready", history: "Job history", fetch: "Fetch card art", postprocess: "Image post-processing", pdf: "Create PDF", offset: "Offset & calibration",
+    preparing: "Getting ready", history: "Job history", fetch: "Fetch card art", files: "Card files", postprocess: "Image post-processing", pdf: "Create PDF", offset: "Offset & calibration",
     templates: "Cutting templates", extras: "Extras: MTG & Sorcery", sizes: "Sizes & layouts",
     utilities: "Utilities", settings: "Settings",
   }[page] || page;
@@ -119,6 +119,7 @@ export function applyPrefill(page, prefill) {
     S.forms.create_pdf.card_size = prefill.card_size;
   }
   if (page === "fetch" && prefill.plugin) S.plugin = prefill.plugin;
+  if (page === "files" && prefill.folder) S.filesFolder = prefill.folder;
 }
 
 
@@ -188,7 +189,7 @@ export function setTheme(theme) {
    paths. Real paths stay in job.cmd for the engine. */
 
 
-export const SIMPLE_PAGES = ["history", "fetch", "postprocess", "pdf", "offset", "settings"];   // what the nav keeps in simple mode
+export const SIMPLE_PAGES = ["history", "fetch", "files", "postprocess", "pdf", "offset", "settings"];   // what the nav keeps in simple mode
 
 
 export function uiMode() {
